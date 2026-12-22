@@ -1,10 +1,12 @@
 import AppKit
+import SwiftUI
 
 @main
 struct DesktopPetChecks {
     @MainActor
     static func main() {
         checkDailyProgressAndAnimation()
+        checkPixelPig()
 
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
@@ -125,6 +127,44 @@ struct DesktopPetChecks {
         view.mouseUp(with: event(.leftMouseUp, x: 20))
         precondition(touches == 2)
         precondition(view.menu(for: event(.rightMouseDown, x: 10))?.items.first?.title == "收起小猪桌宠")
+    }
+
+    /// 把小猪真的画出来，逐格核对颜色。
+    @MainActor
+    static func checkPixelPig() {
+        func render(progress: Double, isPet: Bool, eyesClosed: Bool = false) -> NSBitmapImageRep {
+            let renderer = ImageRenderer(content: PiggyBankFigure(
+                progress: progress, filled: true, isPet: isPet, eyesClosed: eyesClosed
+            ))
+            guard let image = renderer.cgImage else { fatalError("the pig did not render") }
+            return NSBitmapImageRep(cgImage: image)
+        }
+        func matches(_ image: NSBitmapImageRep, _ pixel: PixelPig.Pixel, _ hex: UInt32) -> Bool {
+            let cell = image.pixelsWide / PixelPig.columns
+            guard let color = image.colorAt(x: pixel.x * cell + cell / 2, y: pixel.y * cell + cell / 2)?
+                .usingColorSpace(.sRGB) else { return false }
+            let expected = [hex >> 16 & 0xFF, hex >> 8 & 0xFF, hex & 0xFF].map { CGFloat($0) / 255 }
+            let actual = [color.redComponent, color.greenComponent, color.blueComponent]
+            return color.alphaComponent > 0.99 && zip(actual, expected).allSatisfy { abs($0 - $1) < 0.03 }
+        }
+
+        for (isPet, eyesClosed) in [(false, false), (true, false), (true, true)] {
+            let sprite = PixelPig.sprite(.init(isPet: isPet, hasCoin: !isPet, eyesClosed: eyesClosed))
+            precondition(sprite.litCount(progress: 0) == 0 && sprite.litCount(progress: -1) == 0)
+            precondition(sprite.litCount(progress: .nan) == 0)
+            precondition(sprite.litCount(progress: 1) == sprite.fillable.count)
+            precondition(sprite.litCount(progress: 2) == sprite.fillable.count)
+            for progress in [0, 0.4, 1] {
+                let image = render(progress: progress, isPet: isPet, eyesClosed: eyesClosed)
+                precondition(image.pixelsWide == 84 && image.pixelsHigh == 72)
+                let lit = sprite.litCount(progress: progress)
+                for (index, pixel) in sprite.fillable.enumerated() {
+                    precondition(matches(image, pixel, index < lit ? pixel.lit : pixel.empty),
+                                 "wrong color at \(pixel.x),\(pixel.y) for \(progress)")
+                }
+                precondition(sprite.fixed.allSatisfy { matches(image, $0, $0.lit) })
+            }
+        }
     }
 
     static func checkDailyProgressAndAnimation() {
