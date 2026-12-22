@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 var failures = 0
@@ -127,8 +128,8 @@ check(!reachable(1430, 300), "only a sliver left")
 check(!reachable(1440, 300), "just past the edge")
 check(!reachable(2000, 300), "on a display that is gone")
 check(!reachable(600, 300, []), "no displays")
-let second = CGRect(x: 1440, y: 0, width: 1920, height: 1080)
-check(reachable(2000, 300, [screen, second]), "on the second display")
+let externalScreen = CGRect(x: 1440, y: 0, width: 1920, height: 1080)
+check(reachable(2000, 300, [screen, externalScreen]), "on the second display")
 
 if failures == 0 {
     print("salary checks passed")

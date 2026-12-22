@@ -24,13 +24,16 @@ trap 'rm -rf "$OUT"' EXIT
 TARGET="$(uname -m)-apple-macos13.0"
 CORE=("$SRC/Model.swift" "$SRC/YearBonus.swift" "$SRC/WindowPlacement.swift")
 
+failed=0
+
+# 一项没过也继续跑后面的，一次看到全部问题
 echo "▶ 工资计算"
-swiftc -target "$TARGET" -o "$OUT/salary" "${CORE[@]}" Tests/SalaryChecks/main.swift
-"$OUT/salary"
+swiftc -target "$TARGET" -o "$OUT/salary" "${CORE[@]}" Tests/SalaryChecks/main.swift \
+  && "$OUT/salary" || failed=1
 
 echo "▶ 年终奖"
-swiftc -target "$TARGET" -o "$OUT/bonus" "${CORE[@]}" Tests/YearBonusChecks/main.swift
-"$OUT/bonus"
+swiftc -target "$TARGET" -o "$OUT/bonus" "${CORE[@]}" Tests/YearBonusChecks/main.swift \
+  && "$OUT/bonus" || failed=1
 
 echo "▶ 桌宠和桌面窗口"
 APP_SOURCES=()
@@ -39,5 +42,10 @@ for file in "$SRC"/*.swift; do
   [ "$(basename "$file")" = "SalaryCounterApp.swift" ] || APP_SOURCES+=("$file")
 done
 swiftc -target "$TARGET" -parse-as-library -module-name DesktopPetChecks \
-  -o "$OUT/pet" "${APP_SOURCES[@]}" Tests/DesktopPetChecks/main.swift
-"$OUT/pet"
+  -o "$OUT/pet" "${APP_SOURCES[@]}" Tests/DesktopPetChecks/main.swift \
+  && "$OUT/pet" || failed=1
+
+if [ "$failed" -ne 0 ]; then
+  echo "有检查没通过，见上面的输出。" >&2
+fi
+exit "$failed"

@@ -26,6 +26,7 @@ jobs:
       - name: 测试
         run: make test
       - name: 启动后没有闪退
+        if: ${{ !cancelled() }}
         run: |
           build/SalaryCounter.app/Contents/MacOS/SalaryCounter &
           pid=$!
