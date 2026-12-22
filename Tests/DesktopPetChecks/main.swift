@@ -147,20 +147,31 @@ struct DesktopPetChecks {
     /// 把小猪真的画出来，逐格核对颜色。
     @MainActor
     static func checkPixelPig() {
-        func render(progress: Double, isPet: Bool, eyesClosed: Bool = false) -> NSBitmapImageRep {
+        // 画进固定的 sRGB 画布再读字节，不受显示器和图片自带色彩空间的影响
+        func render(progress: Double, isPet: Bool, eyesClosed: Bool) -> [UInt8] {
             let renderer = ImageRenderer(content: PiggyBankFigure(
                 progress: progress, filled: true, isPet: isPet, eyesClosed: eyesClosed
             ))
             guard let image = renderer.cgImage else { fatalError("the pig did not render") }
-            return NSBitmapImageRep(cgImage: image)
+            precondition(image.width == 84 && image.height == 72, "rendered \(image.width)x\(image.height)")
+            var bytes = [UInt8](repeating: 0, count: 84 * 72 * 4)
+            bytes.withUnsafeMutableBytes { buffer in
+                let context = CGContext(
+                    data: buffer.baseAddress, width: 84, height: 72, bitsPerComponent: 8, bytesPerRow: 84 * 4,
+                    space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                )!
+                context.draw(image, in: CGRect(x: 0, y: 0, width: 84, height: 72))
+            }
+            return bytes
         }
-        func matches(_ image: NSBitmapImageRep, _ pixel: PixelPig.Pixel, _ hex: UInt32) -> Bool {
-            let cell = image.pixelsWide / PixelPig.columns
-            guard let color = image.colorAt(x: pixel.x * cell + cell / 2, y: pixel.y * cell + cell / 2)?
-                .usingColorSpace(.sRGB) else { return false }
-            let expected = [hex >> 16 & 0xFF, hex >> 8 & 0xFF, hex & 0xFF].map { CGFloat($0) / 255 }
-            let actual = [color.redComponent, color.greenComponent, color.blueComponent]
-            return color.alphaComponent > 0.99 && zip(actual, expected).allSatisfy { abs($0 - $1) < 0.03 }
+        func check(_ bytes: [UInt8], _ pixel: PixelPig.Pixel, _ hex: UInt32, _ progress: Double) {
+            // 每格 3 x 3，取中间那个像素
+            let start = ((pixel.y * 3 + 1) * 84 + pixel.x * 3 + 1) * 4
+            let actual = bytes[start..<start + 4].map(Int.init)
+            let expected = [Int(hex >> 16 & 0xFF), Int(hex >> 8 & 0xFF), Int(hex & 0xFF), 255]
+            precondition(zip(actual, expected).allSatisfy { abs($0 - $1) <= 4 },
+                         "\(actual) instead of \(expected) at \(pixel.x),\(pixel.y) for \(progress)")
         }
 
         for (isPet, eyesClosed) in [(false, false), (true, false), (true, true)] {
@@ -171,13 +182,11 @@ struct DesktopPetChecks {
             precondition(sprite.litCount(progress: 2) == sprite.fillable.count)
             for progress in [0, 0.4, 1] {
                 let image = render(progress: progress, isPet: isPet, eyesClosed: eyesClosed)
-                precondition(image.pixelsWide == 84 && image.pixelsHigh == 72)
                 let lit = sprite.litCount(progress: progress)
                 for (index, pixel) in sprite.fillable.enumerated() {
-                    precondition(matches(image, pixel, index < lit ? pixel.lit : pixel.empty),
-                                 "wrong color at \(pixel.x),\(pixel.y) for \(progress)")
+                    check(image, pixel, index < lit ? pixel.lit : pixel.empty, progress)
                 }
-                precondition(sprite.fixed.allSatisfy { matches(image, $0, $0.lit) })
+                for pixel in sprite.fixed { check(image, pixel, pixel.lit, progress) }
             }
         }
     }
