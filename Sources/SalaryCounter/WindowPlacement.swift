@@ -1,4 +1,4 @@
-import Foundation
+import CoreGraphics
 
 /// 判断保存下来的小窗位置还够不够得着。只算矩形，不依赖 AppKit。
 enum WindowPlacement {
