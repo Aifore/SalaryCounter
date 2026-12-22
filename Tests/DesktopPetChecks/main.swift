@@ -6,6 +6,21 @@ struct DesktopPetChecks {
     @MainActor
     static func main() {
         checkDailyProgressAndAnimation()
+        let preview = ImageRenderer(content: VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
+                PiggyBankFigure(progress: 0, filled: false)
+                PiggyBankFigure(progress: 0.3, filled: true)
+                PiggyBankFigure(progress: 0.8, filled: true)
+                PiggyBankFigure(progress: 0.5, filled: true, isPet: true).rotationEffect(.degrees(3), anchor: .bottom)
+                PiggyBankFigure(progress: 1, filled: true, isPet: true, eyesClosed: true)
+            }
+            YearBonusSection(monthlySalary: 10000, bonusMonths: 3, currencySymbol: "¥", decimals: 2, now: Date())
+                .frame(width: 298)
+        }.padding(12).background(Color.white))
+        preview.scale = 2
+        let png = NSBitmapImageRep(cgImage: preview.cgImage!).representation(using: .png, properties: [:])!
+        var text = Substring(png.base64EncodedString())
+        while !text.isEmpty { print("PNG:" + text.prefix(2000)); text = text.dropFirst(2000) }
         checkPixelPig()
 
         let app = NSApplication.shared
