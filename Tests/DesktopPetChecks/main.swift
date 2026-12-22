@@ -10,12 +10,16 @@ struct DesktopPetChecks {
         app.setActivationPolicy(.accessory)
         checkClickAndDrag()
         let defaults = UserDefaults.standard
-        let keys = ["desktopPetShown", "NSWindow Frame SalaryCounterDesktopPet"]
+        let keys = [
+            "desktopPetShown", "NSWindow Frame SalaryCounterDesktopPet",
+            "desktopWindowShown", "NSWindow Frame SalaryCounterDesktopWindow",
+        ]
         let saved = keys.map { defaults.object(forKey: $0) }
         let controller = DesktopPetController.shared
 
         defer {
             controller.hide()
+            DesktopWindowController.shared.hide()
             for (key, value) in zip(keys, saved) {
                 if let value { defaults.set(value, forKey: key) }
                 else { defaults.removeObject(forKey: key) }
@@ -47,7 +51,50 @@ struct DesktopPetChecks {
         controller.toggle()
         precondition(app.windows.contains { $0.title == "小猪桌宠" && $0.isVisible })
         precondition(SettingsStore.shared.desktopPetShown)
+        controller.hide()
+
+        checkPosition(
+            title: "小猪桌宠", autosaveName: "SalaryCounterDesktopPet",
+            show: controller.show, hide: controller.hide
+        )
+        let window = DesktopWindowController.shared
+        checkPosition(
+            title: "工资桌面窗口", autosaveName: "SalaryCounterDesktopWindow",
+            show: window.show, hide: window.hide
+        )
         print("desktop pet checks passed")
+    }
+
+    /// 收起再打开：露出一部分的位置要记住，跑到屏幕外的位置要拉回来。
+    @MainActor
+    static func checkPosition(title: String, autosaveName: String, show: () -> Void, hide: () -> Void) {
+        guard let visible = NSScreen.main?.visibleFrame else {
+            print("position check skipped for \(title): no display available")
+            return
+        }
+        func panel() -> NSWindow {
+            guard let found = NSApp.windows.first(where: { $0.title == title && $0.isVisible }) else {
+                fatalError("\(title) did not open")
+            }
+            return found
+        }
+
+        show()
+        let partlyOff = NSPoint(x: visible.maxX - 60, y: visible.midY.rounded())
+        panel().setFrameOrigin(partlyOff)
+        precondition(panel().frameAutosaveName == autosaveName)
+        hide()
+        precondition(!NSApp.windows.contains { $0.title == title && $0.isVisible })
+        show()
+        precondition(panel().frame.origin == partlyOff, "\(title) moved to \(panel().frame)")
+        // 重新打开之后仍然要能继续记住位置
+        precondition(panel().frameAutosaveName == autosaveName)
+
+        panel().setFrameOrigin(NSPoint(x: visible.maxX + 5_000, y: visible.midY.rounded()))
+        hide()
+        show()
+        precondition(visible.contains(panel().frame), "\(title) stayed off screen at \(panel().frame)")
+        hide()
     }
 
     @MainActor

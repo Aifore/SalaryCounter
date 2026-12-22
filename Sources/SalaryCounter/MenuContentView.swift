@@ -178,11 +178,11 @@ private final class MenuBarPanelSizerView: NSView {
 
 struct OverviewView: View {
     @EnvironmentObject private var store: SettingsStore
-    @EnvironmentObject private var ticker: Ticker
+    @EnvironmentObject private var live: LiveSalary
 
     var body: some View {
         let s = store.settings
-        let snap = SalaryCalculator(settings: s).snapshot(at: ticker.now)
+        let snap = live.frame.snapshot
         let money = { (v: Double, d: Int) in Fmt.money(v, symbol: s.currencySymbol, decimals: d) }
 
         VStack(alignment: .leading, spacing: 14) {
@@ -234,7 +234,7 @@ struct OverviewView: View {
                 bonusMonths: s.bonusMonths,
                 currencySymbol: s.currencySymbol,
                 decimals: s.decimals,
-                now: ticker.now
+                now: live.frame.now
             )
 
             Divider()
@@ -301,6 +301,9 @@ struct SettingsView: View {
                 )
                 .help("按当前月薪折算。填 0 表示不设置，可以写 1.5 这样的小数。")
                 TextField("每月计薪天数", value: $store.settings.workDaysPerMonth, format: .number)
+                if let problem = SalaryCalculator(settings: store.settings).workDaysProblem {
+                    Text("⚠️ " + problem).foregroundStyle(.red)
+                }
                 LabeledContent("工作日") {
                     HStack(spacing: 4) {
                         ForEach(weekdays, id: \.0) { day, name in
@@ -319,8 +322,8 @@ struct SettingsView: View {
                     DatePicker("午休开始", selection: timeBinding(\.lunchStartMinutes), displayedComponents: .hourAndMinute)
                     DatePicker("午休结束", selection: timeBinding(\.lunchEndMinutes), displayedComponents: .hourAndMinute)
                 }
-                if store.settings.endMinutes <= store.settings.startMinutes {
-                    Text("⚠️ 下班时间需要晚于上班时间").foregroundStyle(.red)
+                if let problem = SalaryCalculator(settings: store.settings).scheduleProblem {
+                    Text("⚠️ " + problem).foregroundStyle(.red)
                 }
             }
 

@@ -4,6 +4,26 @@ import AppKit
 /// 无边框、可拖动、可置顶的桌面小窗
 final class FloatingPanel: NSPanel {
     override var canBecomeKey: Bool { true }
+
+    /// 恢复上次的位置；没有记录，或者那个位置已经够不着了，就用 fallback 给的默认位置。
+    func restorePosition(name: String, size: NSSize, fallback: (NSRect) -> NSPoint) {
+        let restored = setFrameUsingName(name)
+        // 登记名字时系统也可能套用旧位置，所以要放在检查之前
+        setFrameAutosaveName(name)
+        setContentSize(size)
+        let reachable = WindowPlacement.isReachable(frame, on: NSScreen.screens.map(\.visibleFrame))
+        if !restored || !reachable, let screen = NSScreen.main {
+            setFrameOrigin(fallback(screen.visibleFrame))
+        }
+    }
+
+    /// 关掉并丢弃，里面的界面不再跟着计时器刷新。先让出名字，下次新建的窗口才能继续记住位置。
+    func discard() {
+        setFrameAutosaveName("")
+        close()
+        // 关闭按钮就在这个窗口里，等这次点击处理完再释放
+        DispatchQueue.main.async { withExtendedLifetime(self) {} }
+    }
 }
 
 @MainActor
@@ -26,7 +46,8 @@ final class DesktopWindowController {
     }
 
     func hide() {
-        panel?.orderOut(nil)
+        panel?.discard()
+        panel = nil
         SettingsStore.shared.desktopShown = false
     }
 
@@ -40,7 +61,7 @@ final class DesktopWindowController {
     private func makePanel() -> FloatingPanel {
         let root = DesktopView()
             .environmentObject(SettingsStore.shared)
-            .environmentObject(Ticker.shared)
+            .environmentObject(LiveSalary.shared)
         let hosting = NSHostingView(rootView: root)
         let size = hosting.fittingSize
 
@@ -51,6 +72,7 @@ final class DesktopWindowController {
             defer: false
         )
         panel.contentView = hosting
+        panel.title = "工资桌面窗口"
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = true
@@ -59,25 +81,23 @@ final class DesktopWindowController {
         panel.isReleasedWhenClosed = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
 
-        // 恢复上次位置；没有的话放在屏幕右上角
-        if !panel.setFrameUsingName(autosaveName), let screen = NSScreen.main {
-            let vf = screen.visibleFrame
-            panel.setFrameOrigin(NSPoint(x: vf.maxX - size.width - 24, y: vf.maxY - size.height - 24))
+        // 默认放在屏幕右上角
+        panel.restorePosition(name: autosaveName, size: size) { visible in
+            NSPoint(x: visible.maxX - size.width - 24, y: visible.maxY - size.height - 24)
         }
-        panel.setFrameAutosaveName(autosaveName)
         return panel
     }
 }
 
 struct DesktopView: View {
     @EnvironmentObject private var store: SettingsStore
-    @EnvironmentObject private var ticker: Ticker
+    @EnvironmentObject private var live: LiveSalary
     // 不用 @State：只装了 Command Line Tools 时，新 SDK 里的 @State 宏无法展开
     @StateObject private var hover = UIBox(false)
 
     var body: some View {
         let s = store.settings
-        let snap = SalaryCalculator(settings: s).snapshot(at: ticker.now)
+        let snap = live.frame.snapshot
         let value = s.menuBarMode == .today ? snap.todayEarned : snap.monthEarned
 
         VStack(alignment: .leading, spacing: 8) {

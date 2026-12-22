@@ -113,20 +113,56 @@ final class SettingsStore: ObservableObject {
     }
 }
 
-// MARK: - 时钟
+// MARK: - 实时数据
 
-/// 每 0.1 秒发布一次当前时间，驱动数字上涨
-final class Ticker: ObservableObject {
-    static let shared = Ticker()
+/// 全 App 共用的一份实时工资。菜单栏、概览、桌面窗口、桌宠都读它，不各算各的。
+/// 计时器的快慢跟着状态走；算出来的结果看不出变化时不通知界面重画。
+final class LiveSalary: ObservableObject {
+    static let shared = LiveSalary(store: .shared)
 
-    @Published private(set) var now = Date()
+    struct Frame {
+        let now: Date
+        let snapshot: SalarySnapshot
+    }
+
+    @Published private(set) var frame: Frame
+
+    private var settings: SalarySettings
+    private var shown: DisplayKey
     private var timer: Timer?
+    private var settingsObserver: AnyCancellable?
 
-    private init() {
-        let t = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
-            self?.now = Date()
+    private init(store: SettingsStore) {
+        let now = Date()
+        let snapshot = SalaryCalculator(settings: store.settings).snapshot(at: now)
+        settings = store.settings
+        frame = Frame(now: now, snapshot: snapshot)
+        shown = DisplayKey(snapshot: snapshot, at: now, decimals: store.settings.decimals)
+        settingsObserver = store.$settings.dropFirst().sink { [weak self] newValue in
+            self?.settings = newValue
+            self?.refresh(force: true)
         }
-        t.tolerance = 0.02
+        schedule(every: snapshot.status.refreshInterval)
+    }
+
+    private func refresh(force: Bool = false) {
+        let now = Date()
+        let snapshot = SalaryCalculator(settings: settings).snapshot(at: now)
+        let key = DisplayKey(snapshot: snapshot, at: now, decimals: settings.decimals)
+        if force || key != shown {
+            shown = key
+            frame = Frame(now: now, snapshot: snapshot)
+        }
+        schedule(every: snapshot.status.refreshInterval)
+    }
+
+    private func schedule(every interval: TimeInterval) {
+        if let timer, timer.timeInterval == interval { return }
+        timer?.invalidate()
+        let t = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
+            self?.refresh()
+        }
+        t.tolerance = interval * 0.2
         // .common：菜单展开、拖动窗口时也继续走
         RunLoop.main.add(t, forMode: .common)
         timer = t
@@ -159,6 +195,37 @@ enum WorkStatus {
         case .lunch: return "fork.knife"
         case .offWork: return "moon.stars"
         }
+    }
+
+    /// 午休、下班和休息日，桌宠闭眼休息
+    var isResting: Bool {
+        self == .lunch || self == .offWork || self == .restDay
+    }
+
+    /// 多久重算一次。只有上班时数字在涨；倒计时按秒走，其余时候只需要等状态变化。
+    var refreshInterval: TimeInterval {
+        switch self {
+        case .working: return 0.1
+        case .beforeWork, .lunch: return 0.5
+        case .invalid, .restDay, .offWork: return 1
+        }
+    }
+}
+
+/// 界面上看得出来的变化：倒计时走了一秒、金额涨了最小一位，或者状态变了。
+struct DisplayKey: Equatable {
+    private let second: Double
+    private let status: WorkStatus
+    private let today: Double
+    private let month: Double
+
+    init(snapshot: SalarySnapshot, at now: Date, decimals: Int) {
+        // 面板和桌面窗口至少显示两位小数
+        let scale = pow(10, Double(max(decimals, 2)))
+        second = now.timeIntervalSinceReferenceDate.rounded(.down)
+        status = snapshot.status
+        today = (snapshot.todayEarned * scale).rounded(.down)
+        month = (snapshot.monthEarned * scale).rounded(.down)
     }
 }
 
@@ -202,8 +269,24 @@ struct SalaryCalculator {
         settings.workDaysPerMonth > 0 ? settings.monthlySalary / settings.workDaysPerMonth : 0
     }
 
-    func isWorkday(_ date: Date) -> Bool {
-        settings.workWeekdays.contains(calendar.component(.weekday, from: date))
+    /// 上下班或午休时间的问题，没有问题时为 nil
+    var scheduleProblem: String? {
+        if end <= start { return "下班时间需晚于上班时间" }
+        if totalWorkSeconds <= 0 { return "午休不能占满上班时间" }
+        return nil
+    }
+
+    /// 计薪天数的问题，没有问题时为 nil
+    var workDaysProblem: String? {
+        settings.workDaysPerMonth > 0 ? nil : "每月计薪天数需大于 0"
+    }
+
+    /// 本月今天之前有几个工作日。从今天是星期几往回推，不用逐天查日历。
+    private func workdaysBeforeToday(day: Int, weekday: Int) -> Int {
+        stride(from: 1, to: day, by: 1).filter { back in
+            let index = ((weekday - 1 - back) % 7 + 7) % 7
+            return settings.workWeekdays.contains(index + 1)
+        }.count
     }
 
     /// 到当天第 t 秒为止已工作的秒数
@@ -218,33 +301,28 @@ struct SalaryCalculator {
     }
 
     func snapshot(at now: Date) -> SalarySnapshot {
-        let dayStart = calendar.startOfDay(for: now)
-        let t = now.timeIntervalSince(dayStart)
+        let parts = calendar.dateComponents([.day, .weekday, .hour, .minute, .second, .nanosecond], from: now)
+        // 按钟面时间算，夏令时切换当天也不会差一小时
+        let wholeSeconds = (parts.hour ?? 0) * 3600 + (parts.minute ?? 0) * 60 + (parts.second ?? 0)
+        let t = Double(wholeSeconds) + Double(parts.nanosecond ?? 0) / 1_000_000_000
+        let weekday = parts.weekday ?? 1
         let total = totalWorkSeconds
         let daily = dailySalary
         let perSecond = total > 0 ? daily / total : 0
-        let workday = isWorkday(now)
+        let workday = settings.workWeekdays.contains(weekday)
 
         let worked = workday ? workedSeconds(atSecondOfDay: t) : 0
         let today = worked * perSecond
         let progress = total > 0 ? worked / total : 0
 
         // 本月：今天之前的工作日按整天计 + 今天的部分
-        var month = today
-        if let monthStart = calendar.dateInterval(of: .month, for: now)?.start {
-            var d = monthStart
-            while d < dayStart {
-                if isWorkday(d) { month += daily }
-                guard let next = calendar.date(byAdding: .day, value: 1, to: d) else { break }
-                d = next
-            }
-        }
+        let month = Double(workdaysBeforeToday(day: parts.day ?? 1, weekday: weekday)) * daily + today
 
         let status: WorkStatus
         let hint: String
-        if total <= 0 || settings.workDaysPerMonth <= 0 {
+        if let problem = scheduleProblem ?? workDaysProblem {
             status = .invalid
-            hint = "下班时间需晚于上班时间"
+            hint = problem
         } else if !workday {
             status = .restDay
             hint = "好好休息"

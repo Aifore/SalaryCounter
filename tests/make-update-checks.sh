@@ -32,7 +32,7 @@ assert_no_grep() {
   fi
 }
 
-if bash -n "$REPO/scripts/update.sh" && bash -n "$REPO/scripts/restart-app.sh" && bash -n "$REPO/build.sh"; then
+if bash -n "$REPO/scripts/update.sh" && bash -n "$REPO/scripts/restart-app.sh" && bash -n "$REPO/scripts/install-app.sh" && bash -n "$REPO/scripts/test.sh" && bash -n "$REPO/build.sh"; then
   ok "bash -n"
 else
   fail "bash -n"
@@ -56,7 +56,7 @@ assert_no_grep "$REPO/scripts/restart-app.sh" 'open -a' "relaunch does not look 
 python3 - "$REPO" << 'PY'
 import pathlib, sys
 root = pathlib.Path(sys.argv[1])
-files = [root / "scripts/update.sh", root / "scripts/restart-app.sh", root / "build.sh"]
+files = [root / "scripts/update.sh", root / "scripts/restart-app.sh", root / "scripts/install-app.sh", root / "scripts/test.sh", root / "build.sh"]
 bad = []
 for path in files:
     data = path.read_bytes()
@@ -194,7 +194,14 @@ else
 fi
 exit 0
 EOF
-  chmod +x "$bin/pgrep" "$bin/ps" "$bin/kill" "$bin/osascript" "$bin/open"
+  cat > "$bin/cp" <<'EOF'
+#!/bin/bash
+if [ "${CP_FAIL:-}" = "1" ]; then
+  exit 1
+fi
+exec /bin/cp "$@"
+EOF
+  chmod +x "$bin/pgrep" "$bin/ps" "$bin/kill" "$bin/osascript" "$bin/open" "$bin/cp"
 }
 
 write_build() {
@@ -215,6 +222,8 @@ run_update() {
   local dir=$1
   set +e
   SALARYCOUNTER_ROOT="$dir" \
+    SALARYCOUNTER_INSTALL_DIR="$CASE/Applications" \
+    CP_FAIL="${CP_FAIL:-}" \
     SALARYCOUNTER_WAIT_SLICE=0 \
     SALARYCOUNTER_WAIT_TRIES=2 \
     STATE="$STATE" \
@@ -240,6 +249,24 @@ prepare_case() {
   track "$REPO_DIR" "$REMOTE"
   write_stubs "$STUBS"
   OPEN_STALE=""
+  CP_FAIL=""
+}
+
+# 假装“应用程序”里已经装了旧版，而且正在运行。
+install_old_copy() {
+  installed="$CASE/Applications/SalaryCounter.app"
+  mkdir -p "$installed/Contents/MacOS"
+  echo old > "$installed/Contents/MacOS/SalaryCounter"
+  printf '45671\n' > "$STATE/pids"
+  echo "$installed/Contents/MacOS/SalaryCounter" > "$STATE/args-45671"
+}
+
+commit_build() {
+  write_build "$REPO_DIR" 0
+  printf 'build/\n' > "$REPO_DIR/.gitignore"
+  git -C "$REPO_DIR" add .gitignore build.sh
+  git -C "$REPO_DIR" commit -m build >/dev/null
+  git -C "$REPO_DIR" push origin main >/dev/null
 }
 
 # 未提交的改动要停，而且不能去编译或重启。
@@ -425,6 +452,55 @@ else
   cat "$LOG" >&2 || true
 fi
 
+# main 上更新时，已经装在“应用程序”里的那一份也换成新版，并且启动的是它。
+prepare_case
+commit_build
+install_old_copy
+run_update "$REPO_DIR"
+if [ "$UPDATE_CODE" -eq 0 ] \
+  && [ "$(cat "$installed/Contents/MacOS/SalaryCounter")" = "bin" ] \
+  && grep -q 'kill -TERM 45671' "$LOG" \
+  && grep -F -q "open -n $installed" "$LOG" \
+  && [ "$(ls -A "$CASE/Applications")" = "SalaryCounter.app" ]; then
+  ok "update on main replaces and opens the installed copy"
+else
+  fail "update on main replaces and opens the installed copy"
+  cat "$OUT" "$LOG" >&2 || true
+fi
+
+# 功能分支只启动 build 里的，不动日常用的那一份。
+prepare_case
+commit_build
+git -C "$REPO_DIR" checkout -b feature >/dev/null 2>&1
+git -C "$REPO_DIR" push -u origin feature >/dev/null
+install_old_copy
+run_update "$REPO_DIR"
+if [ "$UPDATE_CODE" -eq 0 ] \
+  && [ "$(cat "$installed/Contents/MacOS/SalaryCounter")" = "old" ] \
+  && grep -F -q "open -n $REPO_DIR/build/SalaryCounter.app" "$LOG"; then
+  ok "update on a feature branch leaves the installed copy alone"
+else
+  fail "update on a feature branch leaves the installed copy alone"
+  cat "$OUT" "$LOG" >&2 || true
+fi
+
+# 替换失败时旧版还在，也没有被退出。
+prepare_case
+commit_build
+install_old_copy
+CP_FAIL=1
+run_update "$REPO_DIR"
+if [ "$UPDATE_CODE" -ne 0 ] \
+  && [ "$(cat "$installed/Contents/MacOS/SalaryCounter")" = "old" ] \
+  && [ "$(ls -A "$CASE/Applications")" = "SalaryCounter.app" ] \
+  && ! grep -q '^kill ' "$LOG" \
+  && ! grep -q '^open ' "$LOG"; then
+  ok "failed install keeps the old copy running"
+else
+  fail "failed install keeps the old copy running"
+  cat "$OUT" "$LOG" >&2 || true
+fi
+
 # 路径里有空格，并且分别在 UTF-8 与 C 区域设置下走完快进和重启。
 for locale in C C.UTF-8 en_US.UTF-8; do
   base=$(mktemp -d)
@@ -449,6 +525,7 @@ for locale in C C.UTF-8 en_US.UTF-8; do
   OPEN_STALE=""
   set +e
   SALARYCOUNTER_ROOT="$REPO_DIR" \
+    SALARYCOUNTER_INSTALL_DIR="$CASE/Applications" \
     SALARYCOUNTER_WAIT_SLICE=0 \
     SALARYCOUNTER_WAIT_TRIES=2 \
     STATE="$STATE" \

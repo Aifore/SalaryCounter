@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 只退出 SalaryCounter.app，再用参数给出的这个 .app 重新打开。
 # 按可执行文件路径识别，避免杀掉名字碰巧相似的进程。
-# 用绝对路径打开 build 产物，避免按应用名启动“应用程序”文件夹里的旧副本。
+# 用绝对路径打开，避免按应用名启动别处的旧副本。
 set -euo pipefail
 
 APP=${1:-}
@@ -135,7 +135,7 @@ fi
 if ! wait_for_built; then
   stop_other_copies || true
   echo "没有启动刚编译的 ${APP}。" >&2
-  echo "如果应用程序文件夹里还有同名 SalaryCounter，系统可能按 bundle id 打开了旧副本。请先移走旧版本后再运行 make update 或 make run。" >&2
+  echo "如果应用程序文件夹里还有同名 SalaryCounter，系统可能按 bundle id 打开了旧副本。可以运行 make install 换成新版。" >&2
   exit 1
 fi
 

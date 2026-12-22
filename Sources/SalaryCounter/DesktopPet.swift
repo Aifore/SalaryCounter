@@ -20,7 +20,7 @@ final class DesktopPetController {
     }
 
     func hide() {
-        panel?.close()
+        panel?.discard()
         panel = nil
         SettingsStore.shared.desktopPetShown = false
     }
@@ -35,7 +35,7 @@ final class DesktopPetController {
         )
         panel.contentView = NSHostingView(rootView: DesktopPetView()
             .environmentObject(SettingsStore.shared)
-            .environmentObject(Ticker.shared))
+            .environmentObject(LiveSalary.shared))
         panel.title = "小猪桌宠"
         panel.isOpaque = false
         panel.backgroundColor = .clear
@@ -47,33 +47,36 @@ final class DesktopPetController {
         panel.isReleasedWhenClosed = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
 
-        let restored = panel.setFrameUsingName(autosaveName)
-        panel.setContentSize(size)
-        let onScreen = NSScreen.screens.contains { $0.visibleFrame.contains(panel.frame) }
-        if !restored || !onScreen, let screen = NSScreen.main {
-            let frame = screen.visibleFrame
-            panel.setFrameOrigin(NSPoint(x: frame.maxX - size.width - 24, y: frame.minY + 24))
+        // 默认放在屏幕右下角
+        panel.restorePosition(name: autosaveName, size: size) { visible in
+            NSPoint(x: visible.maxX - size.width - 24, y: visible.minY + 24)
         }
-        panel.setFrameAutosaveName(autosaveName)
         return panel
     }
 }
 
 struct DesktopPetView: View {
     @EnvironmentObject private var store: SettingsStore
-    @EnvironmentObject private var ticker: Ticker
+    @EnvironmentObject private var live: LiveSalary
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @StateObject private var touchedAt = UIBox<Date?>(nil)
     @StateObject private var hovering = UIBox(false)
 
     var body: some View {
         let settings = store.settings
-        let snapshot = SalaryCalculator(settings: settings).snapshot(at: ticker.now)
+        let snapshot = live.frame.snapshot
         let earned = Fmt.money(snapshot.todayEarned, symbol: settings.currencySymbol, decimals: settings.decimals)
 
-        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduceMotion)) { context in
+        let reacting = touchedAt.value.map {
+            live.frame.now.timeIntervalSince($0) < DesktopPetPose.reactionDuration
+        } ?? false
+        // 睡觉时只剩很慢的呼吸，每秒 10 帧就够；被摸时才需要流畅。
+        let frameInterval = snapshot.status.isResting && !reacting ? 1.0 / 10 : 1.0 / 30
+        let paused = reduceMotion && !reacting
+
+        TimelineView(.animation(minimumInterval: frameInterval, paused: paused)) { context in
             let pose = DesktopPetPose(
-                date: reduceMotion ? ticker.now : context.date,
+                date: paused ? live.frame.now : context.date,
                 touchedAt: touchedAt.value,
                 status: snapshot.status,
                 reduceMotion: reduceMotion
@@ -117,6 +120,9 @@ struct DesktopPetView: View {
 }
 
 struct DesktopPetPose {
+    /// 被摸之后的反应持续多久（秒）
+    static let reactionDuration = 1.4
+
     let eyesClosed: Bool
     let breath: Double
     let sway: Double
@@ -126,16 +132,17 @@ struct DesktopPetPose {
 
     init(date: Date, touchedAt: Date?, status: WorkStatus, reduceMotion: Bool) {
         let time = date.timeIntervalSinceReferenceDate
-        let elapsed = touchedAt.map { max(0, date.timeIntervalSince($0)) } ?? 2
-        let reacting = elapsed < 1.4
-        let resting = status == .lunch || status == .offWork || status == .restDay
+        let elapsed = touchedAt.map { max(0, date.timeIntervalSince($0)) } ?? .infinity
+        let duration = Self.reactionDuration
+        let reacting = elapsed < duration
+        let resting = status.isResting
 
         eyesClosed = (!reacting && resting) || (!reduceMotion && time.truncatingRemainder(dividingBy: 5.2) < 0.16)
         breath = reduceMotion ? 0 : sin(time * .pi) * 0.018
         sway = reduceMotion || resting ? 0 : sin(time * .pi / 2) * 3
-        lift = reduceMotion ? 0 : (reacting ? abs(sin(elapsed * .pi * 2)) * 9 * (1 - elapsed / 1.4) : 0)
-        heartOpacity = reacting ? 1 - elapsed / 1.4 : 0
-        heartRise = reduceMotion ? 0 : min(elapsed / 1.4, 1) * 15
+        lift = reduceMotion ? 0 : (reacting ? abs(sin(elapsed * .pi * 2)) * 9 * (1 - elapsed / duration) : 0)
+        heartOpacity = reacting ? 1 - elapsed / duration : 0
+        heartRise = reduceMotion ? 0 : min(elapsed / duration, 1) * 15
     }
 }
 

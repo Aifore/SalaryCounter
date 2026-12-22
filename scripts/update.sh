@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 快进当前分支、编译，再重启本地 build 出来的 SalaryCounter。
+# 快进当前分支、编译，再重启 SalaryCounter。在 main 上还会顺带替换“应用程序”里已有的那一份。
 # 不切换分支，不合并，不变基，不暂存，不提交，不推送。
 set -euo pipefail
 
@@ -52,6 +52,21 @@ fi
 app="$ROOT/build/SalaryCounter.app"
 if [ ! -d "$app" ]; then
   die "编译结束了，但没有找到 ${app}。正在运行的程序没有退出。"
+fi
+
+# 开机启动登记的通常是“应用程序”里的那一份，只重启 build 里的，重启电脑后又会回到旧版。
+# 功能分支是拿来试的，不去动日常用的那一份。
+installed="${SALARYCOUNTER_INSTALL_DIR:-/Applications}/SalaryCounter.app"
+if [ -d "$installed" ]; then
+  if [ "$branch" = "main" ]; then
+    echo "make update: 替换 ${installed}"
+    if ! bash "$SCRIPT_DIR/install-app.sh" "$app"; then
+      die "没能替换 ${installed}。正在运行的程序没有退出。"
+    fi
+    app="$installed"
+  else
+    echo "make update: 当前是 ${branch} 分支，没有替换 ${installed}。想替换就运行 make install。"
+  fi
 fi
 
 echo "make update: 重启 $app"

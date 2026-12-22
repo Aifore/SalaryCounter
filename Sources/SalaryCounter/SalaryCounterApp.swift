@@ -5,13 +5,13 @@ import AppKit
 struct SalaryCounterApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var store = SettingsStore.shared
-    @StateObject private var ticker = Ticker.shared
+    @StateObject private var live = LiveSalary.shared
 
     var body: some Scene {
         MenuBarExtra {
             MenuContentView()
                 .environmentObject(store)
-                .environmentObject(ticker)
+                .environmentObject(live)
         } label: {
             // 菜单栏上只显示一个不断上涨的数字
             Text(menuBarText)
@@ -22,7 +22,7 @@ struct SalaryCounterApp: App {
 
     private var menuBarText: String {
         let s = store.settings
-        let snap = SalaryCalculator(settings: s).snapshot(at: ticker.now)
+        let snap = live.frame.snapshot
         let value = s.menuBarMode == .today ? snap.todayEarned : snap.monthEarned
         return Fmt.money(value, symbol: s.currencySymbol, decimals: s.decimals)
     }
